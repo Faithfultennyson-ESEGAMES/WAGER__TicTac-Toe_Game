@@ -999,6 +999,8 @@
       this.requiredAssetsPromise = null;
       this.latestLobbyState = null;
       this.reconnectToken = null;
+      this.activeStateSyncing = false;
+      this.lastForegroundSyncAt = 0;
       let socketUrl;
       try {
         const origin = new URL(this.params.joinUrl).origin;
@@ -1112,6 +1114,21 @@
       }
     }
     bindUIEvents() {
+      const onForeground = () => {
+        var _a, _b;
+        if (document.visibilityState === "hidden" || this.gameState === "ended") return;
+        const now = Date.now();
+        if (now - this.lastForegroundSyncAt < 1200) return;
+        this.lastForegroundSyncAt = now;
+        if (this.gameState === "playing" && this.joinConfirmed && ((_a = this.socketManager.socket) == null ? void 0 : _a.connected)) {
+          this.restoreActiveGameView();
+        } else if (this.gameState === "waiting" && ((_b = this.socketManager.socket) == null ? void 0 : _b.connected)) {
+          this.syncActiveSessionFromServer();
+        }
+      };
+      document.addEventListener("visibilitychange", onForeground);
+      window.addEventListener("pageshow", onForeground);
+      window.addEventListener("focus", onForeground);
       this.ui.bindBoardHandlers((index) => this.handleCellSelection(index));
       this.ui.setupMuteButton();
       document.getElementById("result-close-btn").addEventListener("click", () => this.ui.hideResult());
@@ -1174,7 +1191,13 @@
       });
     }
     handleLobbyState(state = {}) {
-      if (this.gameState === "ended" || state.status === "active") return;
+      if (this.gameState === "ended") return;
+      if (state.status === "active") {
+        if (this.gameState === "playing") this.restoreActiveGameView();
+        else this.syncActiveSessionFromServer();
+        return;
+      }
+      if (this.gameState === "playing") return;
       this.gameState = "waiting";
       this.latestLobbyState = state;
       const players = Array.isArray(state.players) ? state.players : [];
@@ -1222,6 +1245,23 @@
         return;
       }
       this.maybeAutoReady(state);
+    }
+    restoreActiveGameView() {
+      if (this.gameState !== "playing" || !this.session) return;
+      this.ui.setBoardVisible(true);
+      this.ui.hideOverlay();
+    }
+    async syncActiveSessionFromServer() {
+      if (this.activeStateSyncing || this.gameState === "ended") return;
+      this.activeStateSyncing = true;
+      try {
+        const state = await this.fetchSessionState(this.params.sessionId);
+        if ((state == null ? void 0 : state.status) === "active" && this.gameState !== "ended") {
+          this.handleGameFound(state);
+        }
+      } finally {
+        this.activeStateSyncing = false;
+      }
     }
     maybeAutoReady(state = this.latestLobbyState) {
       if (this.gameState !== "waiting" || !this.joinConfirmed || !this.requiredAssetsReady || this.autoReadyFailed || this.readyState !== "not-ready" || !state || state.status !== "pending") {
@@ -1279,6 +1319,7 @@
         this.readyAction.cancel();
         this.readyAction = null;
       }
+      if (this.gameState === "playing" || this.gameState === "ended") return;
       this.ui.showOverlay({
         title: "Ready, Waiting for Other Players",
         message: "Ready confirmed by the server. Waiting for the other player.",
@@ -1286,6 +1327,7 @@
       });
     }
     handleReadyError(payload = {}) {
+      if (this.gameState === "playing" || this.gameState === "ended") return;
       const automaticAttempt = this.readyMode === "auto";
       this.readyState = "not-ready";
       this.readyMode = null;
@@ -1345,7 +1387,7 @@
       this.ui.updatePlayers(this.session.players);
       this.ui.setBoardVisible(true);
       this.ui.setBoardState(this.session.board);
-      this.ui.hideOverlay();
+      this.restoreActiveGameView();
       const turnSymbol = this.getSymbolForPlayerId(this.session.currentTurnPlayerId);
       this.ui.setCurrentTurn(turnSymbol, { message: "Game starting!" });
       if (session.turnExpiresAt) {
@@ -1356,6 +1398,7 @@
     }
     handleTurnStarted({ currentTurnPlayerId, expiresAt }) {
       if (!this.session) return;
+      this.restoreActiveGameView();
       this.session.currentTurnPlayerId = currentTurnPlayerId;
       this.session.expiresAt = expiresAt;
       const symbol = this.getSymbolForPlayerId(currentTurnPlayerId);
@@ -1364,6 +1407,7 @@
     }
     handleMoveApplied({ board, currentTurnPlayerId }) {
       if (!this.session) return;
+      this.restoreActiveGameView();
       const previousBoard = Array.isArray(this.session.board) ? [...this.session.board] : Array(9).fill(null);
       this.session.board = board;
       this.session.currentTurnPlayerId = currentTurnPlayerId;
@@ -1468,7 +1512,9 @@
         return;
       }
       if (status === "connected") {
-        if (this.gameState === "playing") {
+        if (this.gameState === "playing" && this.joinConfirmed) {
+          this.restoreActiveGameView();
+        } else if (this.gameState === "playing") {
           this.ui.showOverlay({
             title: "Rejoining Session",
             message: "Restoring your game...",

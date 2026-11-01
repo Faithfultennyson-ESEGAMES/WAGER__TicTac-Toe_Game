@@ -1,0 +1,16 @@
+**/.git
+**/.github
+**/.pmca
+**/.env
+**/.env.*
+**/node_modules
+**/logs
+**/dlq
+**/qa
+**/test-artifacts
+**/test-evidence
+**/.test-logs
+**/coverage
+**/*.log
+**/*.pem
+**/*.key
